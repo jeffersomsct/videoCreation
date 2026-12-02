@@ -1,0 +1,2 @@
+# Versão inicial usa somente a biblioteca padrão do Python.
+# Integrações futuras poderão adicionar dependências aqui.

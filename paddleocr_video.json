@@ -1,0 +1,36 @@
+{
+  "model": {
+    "pipeline_version": "v1.6",
+    "device": null,
+    "engine": null,
+    "vl_rec_model_dir": null,
+    "layout_detection_model_dir": null
+  },
+  "pipeline": {
+    "use_layout_detection": true,
+    "use_seal_recognition": true,
+    "use_doc_orientation_classify": false,
+    "use_doc_unwarping": false,
+    "use_chart_recognition": false,
+    "use_ocr_for_image_block": false,
+    "layout_shape_mode": "auto",
+    "layout_nms": true,
+    "prompt_label": "ocr",
+    "repetition_penalty": 1.0,
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "min_pixels": 147384,
+    "max_pixels": 2822400,
+    "merge_layout_blocks": true,
+    "format_block_content": false,
+    "markdown_ignore_labels": [
+      "number",
+      "footnote",
+      "header",
+      "header_image",
+      "footer",
+      "footer_image",
+      "aside_text"
+    ]
+  }
+}

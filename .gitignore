@@ -1,0 +1,54 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+database/*.db
+database/*.db-shm
+database/*.db-wal
+logs/
+.env
+
+
+# Ambientes Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+
+# Ambientes Conda
+.conda/
+
+# IDEs
+.vscode/
+.idea/
+
+# Arquivos temporários
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# Vídeos e mídias originais
+
+
+# Resultados e arquivos gerados
+analises/*/
+output/
+outputs/
+temp/
+tmp/
+
+# Modelos e arquivos pesados
+*.pt
+*.pth
+*.onnx
+*.gguf
+*.safetensors
+
+# Configurações com credenciais
+.env
+.env.*
+!.env.example
+
