@@ -1,6 +1,18 @@
-# Radar de Afiliados — organização do Editor de Vídeo v0.6
+conda activate paddleocr
+cd H:\projetos\python\radar_afiliados
 
-Esta atualização padroniza todos os caminhos dentro da pasta do projeto. Não inclui segmentação nem alteração de fundo.
+# Pré-requisitos (rode uma vez por vídeo):
+python editor_video.py analisar videos\bruto\luzes_natal.mp4 --interval 0.5 --max-frames 40
+python testar_textos_qwen.py
+
+# Fluxo de substituição (3 comandos):
+python preparar_substituicao.py --video videos\bruto\luzes_natal.mp4
+start analises\luzes_natal\previa_substituicao.jpg
+python editor_video.py sobrepor-textos videos\bruto\luzes_natal.mp4 analises\luzes_natal\sobreposicao_textos.png --blur-mask analises\luzes_natal\mascara_blur_textos.png
+
+
+
+Esta atualização padroniza todos os caminhos dentro da pasta do projeto. Não inclui segmentação nem reconstrução de fundo; desfoca apenas as regiões dos textos originais.
 
 ## Estrutura de pastas
 

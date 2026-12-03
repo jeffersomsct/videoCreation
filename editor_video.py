@@ -47,6 +47,9 @@ class ToolError(RuntimeError):
     pass
 
 
+DEFAULT_TEXT_BACKGROUND_BLUR_SIGMA = 12
+
+
 def run_command(command: list[str], *, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
     """Executa um processo sem usar shell, seguro para caminhos com espaços."""
     try:
@@ -381,6 +384,139 @@ def command_edit(args: argparse.Namespace) -> int:
                 pass
 
 
+def command_apply_overlay(args: argparse.Namespace) -> int:
+    """Aplica textos e, quando há máscara, blur de fundo dinâmico ao vídeo.
+
+    Requisitos honrados (conforme spec do preparar_substituicao.py):
+    - Preserva o áudio original (copia o stream quando possível).
+    - Não altera velocidade, duração, cortes, zoom ou enquadramento.
+    - Não aplica inpainting nem reconstrução de fundo.
+    - A sobreposição deve ter a mesma resolução do vídeo (regenerada se necessário).
+    """
+    ffmpeg, ffprobe = require_tools()
+    input_path = resolve_video_input(args.input)
+    if not input_path.is_file():
+        raise ToolError(f"Arquivo não encontrado: {input_path}")
+    overlay_path = Path(args.overlay).expanduser().resolve()
+    if not overlay_path.is_file():
+        raise ToolError(f"Sobreposição PNG não encontrada: {overlay_path}")
+    if args.blur_mask:
+        blur_mask_path = Path(args.blur_mask).expanduser().resolve()
+        if not blur_mask_path.is_file():
+            raise ToolError(f"Máscara de blur não encontrada: {blur_mask_path}")
+    else:
+        companion_mask = overlay_path.with_name("mascara_blur_textos.png")
+        blur_mask_path = companion_mask if companion_mask.is_file() else None
+
+    info, _ = probe_media(ffprobe, input_path)
+    if not info.width or not info.height:
+        raise ToolError("Não foi possível ler as dimensões do vídeo.")
+    print_info(info)
+
+    # Valida dimensões da sobreposição.
+    from PIL import Image as PILImage
+    with PILImage.open(overlay_path) as overlay_img:
+        ov_w, ov_h = overlay_img.size
+    scale_overlay = (ov_w, ov_h) != (info.width, info.height)
+    if scale_overlay:
+        print(
+            f"Aviso: sobreposição ({ov_w}x{ov_h}) difere do vídeo "
+            f"({info.width}x{info.height}). Será redimensionada via FFmpeg scale."
+        )
+    if blur_mask_path is not None:
+        print(f"Máscara de blur:       {blur_mask_path}")
+        with PILImage.open(blur_mask_path) as mask_img:
+            if mask_img.size != (info.width, info.height):
+                print(
+                    f"Aviso: máscara de blur ({mask_img.width}x{mask_img.height}) "
+                    f"difere do vídeo ({info.width}x{info.height}); será redimensionada."
+                )
+    scale_filter = build_text_overlay_filter(
+        info.width,
+        info.height,
+        scale_overlay=scale_overlay,
+        use_blur_mask=blur_mask_path is not None,
+    )
+
+    output_path = Path(args.output).expanduser().resolve() if args.output else editions_dir_for(input_path) / f"{input_path.stem}_com_substituicao.mp4"
+    if output_path == input_path:
+        raise ToolError("O arquivo de saída não pode substituir o vídeo original.")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    encoders = available_encoders(ffmpeg)
+    chosen_encoder: str
+    if args.encoder == "cpu":
+        chosen_encoder = "cpu"
+    elif args.encoder == "nvenc":
+        if "h264_nvenc" not in encoders:
+            raise ToolError("Esta compilação do FFmpeg não lista h264_nvenc.")
+        chosen_encoder = "nvenc"
+    else:
+        chosen_encoder = "nvenc" if "h264_nvenc" in encoders else "cpu"
+
+    # Comando FFmpeg: overlay preserva tudo do vídeo original.
+    # - Sem -ss, -t, filtros de escala no vídeo, fade, etc.
+    # - map 0:a? copia áudio; map [v] usa o vídeo com overlay.
+    command = [ffmpeg, "-hide_banner", "-y", "-i", str(input_path), "-i", str(overlay_path)]
+    if blur_mask_path is not None:
+        command += ["-loop", "1", "-i", str(blur_mask_path)]
+    command += ["-filter_complex", scale_filter, "-map", "[v]", "-map", "0:a?"]
+    command += ["-c:a", "copy"]
+    if chosen_encoder == "nvenc":
+        command += ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
+    else:
+        command += ["-c:v", "libx264", "-preset", "medium", "-crf", "20"]
+    command += ["-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    if blur_mask_path is not None and info.duration_seconds:
+        command += ["-t", f"{info.duration_seconds:.6f}"]
+    command.append(str(output_path))
+
+    print(f"\nAplicando sobreposição: {overlay_path}")
+    print("Blur de fundo:         " + ("ativado" if blur_mask_path else "desativado"))
+    print(f"Saída:                  {output_path}")
+    print("Codificador:            " + ("NVIDIA NVENC" if chosen_encoder == "nvenc" else "CPU (libx264)"))
+    result = run_command(command, timeout=60 * 30)
+    if result.returncode != 0:
+        raise ToolError(result.stderr.strip()[-6000:] or "Erro desconhecido do FFmpeg.")
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise ToolError("O FFmpeg terminou sem gerar um arquivo válido.")
+
+    output_info, _ = probe_media(ffprobe, output_path)
+    print("\nSUBSTITUIÇÃO APLICADA")
+    print("---------------------")
+    print(f"Vídeo:       {output_path}")
+    print(f"Duração:     {output_info.duration_seconds or info.duration_seconds:.2f} s")
+    print(f"Resolução:   {output_info.width} x {output_info.height}")
+    print(f"Áudio:       {'preservado (stream copy)' if info.audio_streams else 'não havia áudio'}")
+    print("Observação:  áudio, velocidade, duração, cortes e enquadramento preservados.")
+    return 0
+
+
+def build_text_overlay_filter(
+    width: int,
+    height: int,
+    *,
+    scale_overlay: bool,
+    use_blur_mask: bool,
+) -> str:
+    """Monta o filtergraph; o blur usa o próprio quadro de vídeo em cada frame."""
+    overlay_input = (
+        f"[1:v]scale={width}:{height}[ov];"
+        if scale_overlay
+        else "[1:v]null[ov];"
+    )
+    if not use_blur_mask:
+        return f"{overlay_input}[0:v][ov]overlay=0:0[v]"
+
+    return (
+        f"[0:v]format=yuv420p,split=2[base][blur_source];"
+        f"[blur_source]gblur=sigma={DEFAULT_TEXT_BACKGROUND_BLUR_SIGMA}[blurred];"
+        f"[2:v]scale={width}:{height},format=yuv420p[mask];"
+        f"[base][blurred][mask]maskedmerge[blurred_background];"
+        f"{overlay_input}[blurred_background][ov]overlay=0:0:format=auto[v]"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Editor inicial de vídeos para afiliados: FFprobe + FFmpeg + NVENC.",
@@ -404,6 +540,22 @@ def build_parser() -> argparse.ArgumentParser:
     edit_parser.add_argument("--no-fade", action="store_true", help="Desativa fades de entrada/saída")
     edit_parser.add_argument("--report", help="Caminho do relatório JSON")
     edit_parser.set_defaults(func=command_edit)
+
+    # NOVO: subcomando para aplicar sobreposição de textos substitutos.
+    overlay_parser = subparsers.add_parser(
+        "sobrepor-textos",
+        help="Aplica uma sobreposição PNG (gerada por preparar_substituicao.py) ao vídeo, "
+             "preservando áudio, duração e enquadramento.",
+    )
+    overlay_parser.add_argument("input", help="Caminho do vídeo original")
+    overlay_parser.add_argument("overlay", help="Caminho do PNG transparente com as substituições")
+    overlay_parser.add_argument(
+        "--blur-mask",
+        help="Máscara de blur (por padrão, procura mascara_blur_textos.png ao lado do overlay)",
+    )
+    overlay_parser.add_argument("-o", "--output", help="Caminho do MP4 de saída")
+    overlay_parser.add_argument("--encoder", choices=("auto", "nvenc", "cpu"), default="auto", help="Codificador de vídeo")
+    overlay_parser.set_defaults(func=command_apply_overlay)
 
     analyze_parser = subparsers.add_parser(
         "analisar", help="Extrai quadros e reconhece textos com PaddleOCR-VL 1.6."
